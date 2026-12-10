@@ -5,8 +5,9 @@
             <div id="navigationTabs" data-role="controlgroup" data-type="horizontal" class="localnav"></div>
             
             <form id="TemplateConfigForm">
-                <p>Please follow the <a href="https://github.com/vosmiic/jellyfin-ani-sync/wiki/Installation-&-Config">plugin
-                    installation guide</a> for a more detailed explanation of what the below config options do.</p>
+                <p>The <a href="https://github.com/StuxieDev/MyAnimeListPlugin/wiki/Sync-Setup" target="_blank" rel="noopener">Sync
+                    Setup guide</a> explains every setting below, and <a href="https://github.com/StuxieDev/MyAnimeListPlugin/wiki/Provider-Apps" target="_blank" rel="noopener">Provider
+                    Apps</a> shows how to create the app each list site needs.</p>
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="apiUrl">API endpoint</label>
                     <input id="apiUrl" name="callbackUrl" type="text" is="emby-input"/>
@@ -115,7 +116,7 @@
                         <span>Update all episodes to current point</span>
                     </label>
                     <div id="simklUpdateAllDescription" class="fieldDescription">
-                        Simkl supports individual episode marking. Check this to update all episodes to the current point. Check the wiki for a more thorough explanation.
+                        Simkl tracks each episode separately. Ticked, finishing episode 10 also marks episodes 1–9 as watched; unticked, only episode 10 is marked.
                     </div>
                 </div>
 
@@ -158,6 +159,7 @@
                             <input id="PlanToWatchOnly" name="PlanToWatchOnly" type="checkbox" is="emby-checkbox"/>
                             <span>Only change anime in Plan To Watch?</span>
                         </label>
+                        <div class="fieldDescription">Only updates anime already on your list as Plan to Watch or Watching (and re-watches of Completed ones). Never adds an anime that isn't on your list. Recommended unless every checked library holds only anime.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
@@ -175,7 +177,7 @@
                         </div>
                         <div class="fieldDescription">The libraries to monitor completed anime for. Any non-checked
                             libraries will not be monitored (dedicated anime-only libraries are advised if possible),
-                            unlesss it is left empty in which case <b>ALL libraries will be checked.</b>
+                            unless it is left empty in which case <b>ALL libraries will be checked.</b>
                         </div>
                     </div>
                 </div>

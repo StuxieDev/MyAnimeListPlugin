@@ -8,6 +8,32 @@ first [Date Versioning](https://datevers.ing) release (`YY.MM.DD`, the UTC relea
 There will be no v1.0.0. Jellyfin shows each version with a fourth part: `0.2.0` is `0.2.0.0`
 (and later `26.10.23` would be `26.10.23.0`, `26.10.23-1` would be `26.10.23.1`).
 
+## v0.3.1
+
+### Changed
+- **The plugin has its own guide**, in the [wiki](https://github.com/StuxieDev/MyAnimeListPlugin/wiki): Installation, Metadata Setup, Sync Setup, Provider Apps and How Sync Works. The **Sync** tab and the README link to it, instead of vosmiic's Ani-Sync guide, which describes a different plugin.
+- **The README says what sync really does.**
+  - Watching updates MyAnimeList only. The README said it also updated AniList, Kitsu, Annict, Shikimori and Simkl, which it doesn't (yet: see the new [roadmap](ROADMAP.md)).
+  - Manual Sync can bring MyAnimeList, AniList and Kitsu lists into Jellyfin.
+  - Sync finds each anime through the MyAnimeList ID on its season or movie, so it needs MyAnimeList metadata. It doesn't use AniList or AniDB IDs, as the README said.
+- **A re-watch only starts at episode 1.** Watching a single later episode of a completed anime, such as its finale, no longer starts and finishes a re-watch.
+- **A `ROADMAP.md`** with the planned fixes and features, including a redesign of the settings pages.
+
+### Fixed
+- **Re-watching a completed anime works on MyAnimeList** ([#12](https://github.com/StuxieDev/MyAnimeListPlugin/issues/12)). With "Automatically set completed shows as rewatching?" on, starting a completed anime again used to leave MAL's re-watching flag off and raise the re-watch count on every episode, sometimes twice. Now:
+  - episode 1 turns the re-watching flag on, keeps the anime on the Completed list and leaves the count alone;
+  - each later episode moves the progress on;
+  - the last episode turns the flag off and raises the re-watch count by one.
+- **The re-watching flag reaches MAL.** The plugin sent `is_rewatching=True`, which MAL ignores; it now sends `true`.
+- **One episode is synced once.** Jellyfin sometimes reports the same episode stopping twice within a second. Both reports used to update the list at the same time; now the second waits for the first and sees the episode is already done.
+- **Long seasons don't touch the re-watch count of their earlier parts.** When a Jellyfin season runs past the end of its MyAnimeList anime (two cours in one season, say), the plugin completes the earlier part on the way. If that part was already completed, it used to start a re-watch of it and raise its count on every episode of the later part.
+- **Episodes and movies without a MyAnimeList ID are skipped.** In a checked library that isn't only anime, they used to fail with "Fatal error occured during anime sync job"; now they're skipped with a short log line.
+- **Signing in says when it fails.** The page after signing in to a list site said "Success!" even when the token exchange failed; it now waits for it, and shows the error if there is one.
+- **Signing in uses the same redirect URL from start to finish**, so it no longer fails when the callback is reached through a different address (a reverse proxy, say).
+
+### Security
+- **MyAnimeList sign-in uses a new PKCE code verifier each time.** It used one fixed value written in the plugin's source, which made PKCE useless. Each sign-in now gets a random verifier, kept with its sign-in link.
+
 ## v0.3.0
 
 ### Changed

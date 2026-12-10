@@ -15,8 +15,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Jellyfin.Plugin.MyAnimeList.Sync
@@ -34,6 +36,9 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
 
         internal IApiCallHelpers ApiCallHelpers;
         private UserConfig? _userConfig;
+
+        /// <summary>Sets the user's settings directly, for tests (Update reads them from the plugin's config).</summary>
+        internal UserConfig? UserConfigForTests { set => _userConfig = value; }
         private Type? _animeType;
         private readonly ILibraryManager _libraryManager;
         private readonly IFileSystem? _fileSystem;
@@ -63,7 +68,28 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
             _delayer = delayer;
         }
 
+        /// <summary>
+        /// One lock per user and item. Jellyfin can report the same playback stopping more than once within a
+        /// second; without this, both reports read the list entry before either updates it, and the update is
+        /// applied twice (for example, a re-watch counted twice).
+        /// </summary>
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> ItemLocks = new();
+
         public async Task Update(BaseItem e, Guid? userId, bool playedToCompletion)
+        {
+            var itemLock = ItemLocks.GetOrAdd($"{userId}:{e.Id}", _ => new SemaphoreSlim(1, 1));
+            await itemLock.WaitAsync();
+            try
+            {
+                await UpdateItem(e, userId, playedToCompletion);
+            }
+            finally
+            {
+                itemLock.Release();
+            }
+        }
+
+        private async Task UpdateItem(BaseItem e, Guid? userId, bool playedToCompletion)
         {
             var video = e as Video;
             Episode? episode = video as Episode;
@@ -100,9 +126,15 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
                     _logger.LogError("Video does not contain required index numbers to sync; skipping");
                     return;
                 }
-                int? myAnimeListId = int.Parse(_animeType == typeof(Episode)
-                        ? episode.Season.ProviderIds["MyAnimeList"]
-                        : movie.ProviderIds["MyAnimeList"]);
+                // Sync finds the anime through the MyAnimeList ID on the season (or movie). Anything without one,
+                // such as a non-anime show in a library that's checked, is skipped.
+                var providerIds = _animeType == typeof(Episode) ? episode.Season.ProviderIds : movie.ProviderIds;
+                if (!providerIds.TryGetValue("MyAnimeList", out var malIdText) || !int.TryParse(malIdText, out var malId))
+                {
+                    _logger.LogInformation($"'{video.Name}' has no MyAnimeList ID on its {(_animeType == typeof(Episode) ? "season" : "movie")}; skipping");
+                    return;
+                }
+                int? myAnimeListId = malId;
 
                 ApiCallHelpers = new ApiCallHelpers(malApiCalls: new MalApiCalls(_httpClientFactory, _loggerFactory, _serverApplicationHost, _httpContextAccessor, _memoryCache, _delayer, _userConfig));
                 if (_apiIds.MyAnimeList != null && _apiIds.MyAnimeList != 0 && (episode != null && episode.Season.IndexNumber.Value != 0))
@@ -159,7 +191,7 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
                                 seasonCounter++;
                                 // complete the current season; we have surpassed it onto the next season/cour
                                 totalEpisodesWatched += season.NumEpisodes;
-                                await CheckUserListAnimeStatus(season.Id, season.NumEpisodes, alternativeId: matchingAnime.AlternativeId);
+                                await CheckUserListAnimeStatus(season.Id, season.NumEpisodes, alternativeId: matchingAnime.AlternativeId, catchUp: true);
                                 season = nextSeason;
                             }
 
@@ -262,7 +294,9 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
             }
         }
 
-        private async Task CheckUserListAnimeStatus(int matchingAnimeId, int? episodeNumber, string? alternativeId = null)
+        /// <param name="catchUp">True when completing an earlier part of a long season on the way to a later one. A
+        /// catch-up never starts a re-watch: the earlier part was finished, not watched again.</param>
+        private async Task CheckUserListAnimeStatus(int matchingAnimeId, int? episodeNumber, string? alternativeId = null, bool catchUp = false)
         {
             if (episodeNumber == null) return;
             Anime? detectedAnime = await ApiCallHelpers.GetAnime(matchingAnimeId, alternativeId: alternativeId);
@@ -286,7 +320,7 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
 
             // check if rewatch completed is checked (this applies even with "plan to watch only")
             _logger.LogInformation($"{(_animeType == typeof(Episode) ? "Series" : "Movie")} ({GetAnimeTitle(detectedAnime)}) not found in plan to watch list{(_userConfig.RewatchCompleted ? ", checking completed list.." : null)}");
-            if (await CheckIfRewatchCompleted(detectedAnime, episodeNumber))
+            if (await CheckIfRewatchCompleted(detectedAnime, episodeNumber, catchUp))
             {
                 return;
             }
@@ -315,25 +349,55 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
             await UpdateAnimeStatus(detectedAnime, episodeNumber);
         }
 
-        private async Task<bool> CheckIfRewatchCompleted(Anime detectedAnime, int? indexNumber)
+        internal async Task<bool> CheckIfRewatchCompleted(Anime detectedAnime, int? indexNumber, bool catchUp = false)
         {
-            if (detectedAnime.MyListStatus is { Status: Status.Completed } ||
-                detectedAnime.MyListStatus is { Status: Status.Rewatching } && detectedAnime.MyListStatus.NumEpisodesWatched < indexNumber)
+            string kind = _animeType == typeof(Episode) ? "Series" : "Movie";
+            var listStatus = detectedAnime.MyListStatus;
+
+            // Already being re-watched. MAL keeps a re-watch on the Completed list with is_rewatching set; other
+            // providers have a Rewatching status of their own.
+            if (IsBeingRewatched(listStatus))
             {
-                if (_userConfig.RewatchCompleted)
+                if (!_userConfig.RewatchCompleted)
                 {
-                    if (detectedAnime.MyListStatus != null && detectedAnime.MyListStatus.Status == Status.Completed)
-                    {
-                        _logger.LogInformation($"{(_animeType == typeof(Episode) ? "Series" : "Movie")} ({GetAnimeTitle(detectedAnime)}) found on completed list, setting as re-watching");
-                        await UpdateAnimeStatus(detectedAnime, indexNumber, true);
-                        return true;
-                    }
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) is being re-watched, but user does not want re-watches synced. Skipping");
+                }
+                else if (listStatus!.NumEpisodesWatched < indexNumber)
+                {
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) found on re-watching list");
+                    await UpdateAnimeStatus(detectedAnime, indexNumber);
                 }
                 else
                 {
-                    _logger.LogInformation($"{(_animeType == typeof(Episode) ? "Series" : "Movie")} ({GetAnimeTitle(detectedAnime)}) found on Completed list, but user does not want to automatically set as rewatching. Skipping");
-                    return true;
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) is being re-watched, but provider reports episode already watched. Skipping");
                 }
+
+                return true;
+            }
+
+            if (listStatus is { Status: Status.Completed })
+            {
+                if (catchUp)
+                {
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) is an earlier part already on the Completed list. Skipping");
+                }
+                else if (_userConfig.RewatchCompleted && indexNumber != 1)
+                {
+                    // A re-watch starts at the beginning: watching a later episode of a completed anime on its own
+                    // (catching a favourite episode, say) isn't a re-watch.
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) found on Completed list, but a re-watch only starts at episode 1. Skipping");
+                }
+                else if (_userConfig.RewatchCompleted)
+                {
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) found on completed list, setting as re-watching");
+                    await UpdateAnimeStatus(detectedAnime, indexNumber, true);
+                }
+                else
+                {
+                    _logger.LogInformation($"{kind} ({GetAnimeTitle(detectedAnime)}) found on Completed list, but user does not want to automatically set as rewatching. Skipping");
+                }
+
+                return true;
             }
             else if (detectedAnime.MyListStatus != null && detectedAnime.MyListStatus.NumEpisodesWatched >= indexNumber)
             {
@@ -367,24 +431,55 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
             }
 
             bool isSingleEpisode = detectedAnime.NumEpisodes == 1;
-            bool isRewatching = detectedAnime.MyListStatus?.IsRewatching ?? false;
             bool alreadyCompleted = detectedAnime.MyListStatus?.Status == Status.Completed;
             bool shouldMarkComplete = episodeNumber.Value == detectedAnime.NumEpisodes || isSingleEpisode;
-            bool shouldIncreaseRewatchCount = setRewatching == true || isRewatching;
+            // A re-watch starts here (setRewatching) or is already under way.
+            bool rewatch = setRewatching == true || IsBeingRewatched(detectedAnime.MyListStatus);
 
-            var status = shouldMarkComplete ? Status.Completed : Status.Watching;
-            var startDate = (!alreadyCompleted && !isRewatching && episodeNumber == 1) ? DateTime.Now : (DateTime?)null;
-            var endDate = shouldMarkComplete && !alreadyCompleted ? DateTime.Now : (DateTime?)null;
-
-            int? newRewatchCount = shouldIncreaseRewatchCount ? (detectedAnime.MyListStatus?.RewatchCount ?? 0) + 1 : null;
+            Status status;
+            bool isRewatching;
+            int? newRewatchCount;
+            DateTime? startDate;
+            DateTime? endDate;
+            if (rewatch)
+            {
+                // A re-watch stays on the Completed list with the re-watching flag on (each provider's own
+                // "re-watching" state is mapped from that), and the first watch's dates are kept. The re-watch count
+                // goes up once, when the re-watch is finished, and the flag is turned off then.
+                // MAL doesn't include the count in my_list_status (RewatchCount is null): it's read back from the
+                // update's response below instead.
+                status = Status.Completed;
+                isRewatching = !shouldMarkComplete;
+                newRewatchCount = shouldMarkComplete && detectedAnime.MyListStatus?.RewatchCount != null
+                    ? detectedAnime.MyListStatus.RewatchCount + 1
+                    : null;
+                startDate = null;
+                endDate = null;
+            }
+            else
+            {
+                status = shouldMarkComplete ? Status.Completed : Status.Watching;
+                isRewatching = false;
+                newRewatchCount = null;
+                startDate = (!alreadyCompleted && episodeNumber == 1) ? DateTime.Now : null;
+                endDate = shouldMarkComplete && !alreadyCompleted ? DateTime.Now : null;
+            }
 
             // Logging
             string animeTitle = GetAnimeTitle(detectedAnime);
             string animeType = _animeType == typeof(Episode) ? "series" : "movie";
 
-            if (shouldMarkComplete)
+            if (rewatch && shouldMarkComplete)
             {
-                _logger.LogInformation($"Marking {animeType} ({animeTitle}) as completed{(newRewatchCount.HasValue ? ", increasing re-watch count" : "")}.");
+                _logger.LogInformation($"Finishing re-watch of {animeType} ({animeTitle}), increasing re-watch count.");
+            }
+            else if (setRewatching == true)
+            {
+                _logger.LogInformation($"Starting re-watch of {animeType} ({animeTitle}) at episode {episodeNumber.Value}.");
+            }
+            else if (shouldMarkComplete)
+            {
+                _logger.LogInformation($"Marking {animeType} ({animeTitle}) as completed.");
             }
             else if (episodeNumber == 1)
             {
@@ -392,7 +487,7 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
             }
             else
             {
-                _logger.LogInformation($"Updating {animeType} ({animeTitle}) progress to episode {episodeNumber.Value}.");
+                _logger.LogInformation($"Updating {animeType} ({animeTitle}) {(rewatch ? "re-watch " : "")}progress to episode {episodeNumber.Value}.");
             }
 
             // Perform API update
@@ -415,21 +510,29 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync
                 return;
             }
 
-            // Special handling for MAL when re-watching
-            if (shouldIncreaseRewatchCount)
+            // A finished re-watch whose count the list didn't give us (MAL): the update's response has it.
+            if (rewatch && shouldMarkComplete && newRewatchCount == null)
             {
-                _logger.LogInformation($"Increasing re-watch count for {animeType} ({animeTitle}).");
                 await ApiCallHelpers.UpdateAnime(
                     detectedAnime.Id,
                     episodeNumber.Value,
                     Status.Completed,
-                    numberOfTimesRewatched: response.NumTimesRewatched + 1,
                     isRewatching: false,
+                    numberOfTimesRewatched: response.NumTimesRewatched + 1,
                     alternativeId: detectedAnime.AlternativeId,
                     ids: _apiIds,
                     isShow: _animeType == typeof(Episode)
                 );
             }
+        }
+
+        /// <summary>
+        /// Whether a list entry is a re-watch in progress: MAL's Completed with is_rewatching, or a provider's own
+        /// Rewatching status.
+        /// </summary>
+        private static bool IsBeingRewatched(MyListStatus? listStatus)
+        {
+            return listStatus != null && (listStatus.Status == Status.Rewatching || listStatus.IsRewatching);
         }
 
 
