@@ -23,10 +23,9 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly ILogger<ApiAuthentication> _logger;
         private readonly string _authApiUrl;
-        private readonly string _redirectUrl;
+        private string _redirectUrl;
         private readonly ProviderApiAuth _providerApiAuth;
         private readonly IMemoryCache  _memoryCache;
-        private readonly string _codeChallenge = "eZBLUX_JPk4~el62z_k3Q4fV5CzCYHoTz4iLKvwJ~9QTsTJNlzwveKCSYCSiSOa5zAm5Zt~cfyVM~3BuO4kQ0iYwCxPoeN0SOmBYR_C.QgnzyYE4KY-xIe4Vy1bf7_B4";
 
         public ApiAuthentication(ApiName provider, IHttpClientFactory httpClientFactory, IServerApplicationHost serverApplicationHost, IHttpContextAccessor httpContextAccessor, ILoggerFactory loggerFactory, IMemoryCache memoryCache, ProviderApiAuth? overrideProviderApiAuth = null, string? overrideRedirectUrl = null) {
             _provider = provider;
@@ -77,10 +76,13 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
         }
 
         public string BuildAuthorizeRequestUrl(Guid userId) {
-            string state = MemoryCacheHelper.GenerateState(_memoryCache, userId, _provider);
+            // MyAnimeList requires PKCE (plain method): a new random verifier for every sign-in, kept with its state
+            // so the callback can prove it started this sign-in.
+            string? codeVerifier = _provider == ApiName.Mal ? GeneratePkce() : null;
+            string state = MemoryCacheHelper.GenerateState(_memoryCache, userId, _provider, codeVerifier, _redirectUrl);
             switch (_provider) {
                 case ApiName.Mal:
-                    return $"{_authApiUrl}/authorize?response_type=code&client_id={_providerApiAuth.ClientId}&code_challenge={_codeChallenge}&redirect_uri={_redirectUrl}&state={state}";
+                    return $"{_authApiUrl}/authorize?response_type=code&client_id={_providerApiAuth.ClientId}&code_challenge={codeVerifier}&redirect_uri={_redirectUrl}&state={state}";
                 case ApiName.AniList:
                 case ApiName.Shikimori:
                 case ApiName.Simkl:
@@ -96,7 +98,12 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
         /// <param name="httpClientFactory"></param>
         /// <param name="code">Optional auth code to generate a new token with.</param>
         /// <param name="refreshToken">Optional refresh token to refresh an existing token with.</param>
-        public async Task<UserApiAuth> GetToken(Guid userId, string? code = null, string? refreshToken = null) {
+        public async Task<UserApiAuth> GetToken(Guid userId, string? code = null, string? refreshToken = null, string? codeVerifier = null, string? redirectUrl = null) {
+            // The token exchange must repeat the redirect URL the sign-in started with.
+            if (redirectUrl != null) {
+                _redirectUrl = redirectUrl;
+            }
+
             var client = _httpClientFactory.CreateClient(NamedClient.Default);
 
             HttpContent formUrlEncodedContent;
@@ -131,7 +138,10 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
                         new KeyValuePair<string, string>("redirect_uri", _redirectUrl)
                     };
                     if (_provider == ApiName.Mal) {
-                        content.Add(new KeyValuePair<string, string>("code_verifier", _codeChallenge));
+                        if (codeVerifier == null) {
+                            throw new AuthenticationException("MyAnimeList sign-in has no PKCE code verifier; start the sign-in again.");
+                        }
+                        content.Add(new KeyValuePair<string, string>("code_verifier", codeVerifier));
                     }
 
                     if (_provider == ApiName.Simkl) {
@@ -148,7 +158,7 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
                 client.DefaultRequestHeaders.Add("User-Agent", shikimoriAppName);
             }
 
-            var response = client.PostAsync(new Uri($"{(_provider is not ApiName.Simkl ? _authApiUrl : $"{SimklApiCalls.ApiBaseUrl}/oauth")}/token"), formUrlEncodedContent).Result;
+            var response = await client.PostAsync(new Uri($"{(_provider is not ApiName.Simkl ? _authApiUrl : $"{SimklApiCalls.ApiBaseUrl}/oauth")}/token"), formUrlEncodedContent);
 
             if (response.IsSuccessStatusCode) {
                 var content = response.Content.ReadAsStream();
@@ -193,10 +203,9 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
         public static string GeneratePkce() {
             string characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
             var chars = new char[128];
-            var random = new Random();
 
             for (var x = 0; x < chars.Length; x++) {
-                chars[x] = characters[random.Next(characters.Length)];
+                chars[x] = characters[System.Security.Cryptography.RandomNumberGenerator.GetInt32(characters.Length)];
             }
 
             return new string(chars);

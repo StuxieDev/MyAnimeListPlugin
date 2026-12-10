@@ -516,12 +516,21 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api
         [AllowAnonymous]
         [HttpGet]
         [Route("authCallback")]
-        public IActionResult AuthCallback(string code, string? state)
+        public async Task<IActionResult> AuthCallback(string code, string? state)
         {
             if (state == null) return BadRequest("State is empty");
             StoredState? storedState = MemoryCacheHelper.ConsumeState(_memoryCache, state);
             if (storedState == null) return BadRequest("User not found or link already used/expired, try again");
-            new ApiAuthentication(storedState.ApiName, _httpClientFactory, _serverApplicationHost, _httpContextAccessor, _loggerFactory, _memoryCache).GetToken(storedState.UserId, code);
+            try
+            {
+                await new ApiAuthentication(storedState.ApiName, _httpClientFactory, _serverApplicationHost, _httpContextAccessor, _loggerFactory, _memoryCache)
+                    .GetToken(storedState.UserId, code, codeVerifier: storedState.CodeVerifier, redirectUrl: storedState.RedirectUrl);
+            }
+            catch (Exception e)
+            {
+                _logger.LogError($"Could not complete {storedState.ApiName} sign-in: {e.Message}");
+                return new ObjectResult($"Sign-in failed: {e.Message} Make a new link with Authorize User and try again.") { StatusCode = 502 };
+            }
             if (!string.IsNullOrEmpty(Plugin.Instance?.PluginConfiguration.callbackRedirectUrl))
             {
                 string replacedCallbackRedirectUrl = Plugin.Instance.PluginConfiguration.callbackRedirectUrl.Replace("{{LocalIpAddress}}", Request.HttpContext.Connection.LocalIpAddress != null ? Request.HttpContext.Connection.LocalIpAddress.ToString() : "localhost")

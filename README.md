@@ -7,7 +7,7 @@
 Two things in one plugin for [Jellyfin](https://jellyfin.org/):
 
 - **Metadata:** adds [MyAnimeList](https://myanimelist.net) as a metadata provider for anime series, seasons, episodes, movies and people, using the [Jikan](https://jikan.moe) API (through [Tenrai](https://tenrai.org) by default).
-- **Sync:** updates your anime list as you watch: episode progress, completed shows, rewatches. Works with MyAnimeList, plus AniList, Kitsu, Annict, Shikimori and Simkl.
+- **Sync:** updates your MyAnimeList list as you watch: episode progress, completed shows, re-watches. **Manual Sync** can also bring your AniList or Kitsu list into Jellyfin. The settings let you link AniList, Kitsu, Annict, Shikimori and Simkl accounts too, but watching doesn't update those sites yet (see the [roadmap](ROADMAP.md)).
 
 Built for **Jellyfin 12**.
 
@@ -26,7 +26,7 @@ Then install **MyAnimeList** from the plugin catalogue and restart Jellyfin.
 ### Requirements
 
 - Jellyfin 12.0 or newer
-- For sync: an account on at least one of the list sites above, and an API app/client ID from it (MyAnimeList: [myanimelist.net/apiconfig](https://myanimelist.net/apiconfig))
+- For sync: a MyAnimeList account and an API app (client ID and secret) from [myanimelist.net/apiconfig](https://myanimelist.net/apiconfig)
 
 ## Metadata
 
@@ -68,7 +68,9 @@ Settings are under **Dashboard → Plugins → MyAnimeList → Metadata**: title
 3. Pick the Jellyfin user, select the site and authorize it.
 4. Choose the libraries to watch and how rewatches and "plan to watch" are handled, then save.
 
-Progress is sent when an episode or movie finishes playing, or (if you turn it on) when you mark it as played. Matching uses the item's MyAnimeList ID from the metadata above, or its AniList/AniDB IDs. **Manual Sync** brings a whole list into Jellyfin or the other way round.
+Progress is sent to MyAnimeList when an episode or movie finishes playing, or (if you turn it on) when you mark it as played. Matching uses the MyAnimeList ID that the metadata above gives each season or movie, so sync needs MyAnimeList metadata turned on. **Manual Sync** brings a whole MyAnimeList, AniList or Kitsu list into Jellyfin, or sends Jellyfin's progress to MyAnimeList.
+
+The [wiki](https://github.com/StuxieDev/MyAnimeListPlugin/wiki) has the full guide: [Sync Setup](https://github.com/StuxieDev/MyAnimeListPlugin/wiki/Sync-Setup) explains every setting, [Provider Apps](https://github.com/StuxieDev/MyAnimeListPlugin/wiki/Provider-Apps) covers creating each list site's app, and [How Sync Works](https://github.com/StuxieDev/MyAnimeListPlugin/wiki/How-Sync-Works) covers re-watches, "plan to watch" and multi-part seasons.
 
 With **Enable user pages** on and the Plugin Pages plugin installed, each user gets a **MyAnimeList Sync** page to link their own accounts.
 

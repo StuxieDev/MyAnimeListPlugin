@@ -355,7 +355,7 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Helpers {
                         shikimoriUpdateStatus = ShikimoriUserRate.StatusEnum.watching;
                         break;
                     case Status.Completed:
-                        shikimoriUpdateStatus = ShikimoriUserRate.StatusEnum.completed;
+                        shikimoriUpdateStatus = isRewatching == true ? ShikimoriUserRate.StatusEnum.rewatching : ShikimoriUserRate.StatusEnum.completed;
                         break;
                     case Status.Rewatching:
                         shikimoriUpdateStatus = ShikimoriUserRate.StatusEnum.rewatching;
