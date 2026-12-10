@@ -209,11 +209,8 @@ namespace Jellyfin.Plugin.MyAnimeList.Sync.Api {
                 body.Add(new KeyValuePair<string, string>("status", status.Value.ToString().ToLower()));
             }
 
-            if (isRewatching != null && isRewatching.Value) {
-                body.Add(new KeyValuePair<string, string>("is_rewatching", true.ToString()));
-            } else {
-                body.Add(new KeyValuePair<string, string>("is_rewatching", false.ToString().ToLower()));
-            }
+            // MAL wants a lower-case "true"/"false"; bool.ToString() gives "True".
+            body.Add(new KeyValuePair<string, string>("is_rewatching", isRewatching == true ? "true" : "false"));
 
             if (numberOfTimesRewatched != null) {
                 body.Add(new KeyValuePair<string, string>("num_times_rewatched", numberOfTimesRewatched.Value.ToString()));
